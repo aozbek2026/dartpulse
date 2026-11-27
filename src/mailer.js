@@ -16,6 +16,7 @@ const resend = (Resend && process.env.RESEND_API_KEY)
   : null;
 
 const FROM = process.env.EMAIL_FROM || 'Dart Core Pro <onboarding@resend.dev>';
+const REPLY_TO = process.env.EMAIL_REPLY_TO || 'dartcorepro@gmail.com';
 const BASE_URL = process.env.BASE_URL || 'https://www.dartcorepro.com';
 
 async function sendMail({ to, subject, html }) {
@@ -24,7 +25,14 @@ async function sendMail({ to, subject, html }) {
     return;
   }
   try {
-    const { error } = await resend.emails.send({ from: FROM, to, subject, html });
+    // Düz metin sürümü + reply_to: Outlook/Hotmail spam filtreleri yalnız-HTML
+    // ve yanıtlanamayan mailleri daha sık Gereksiz'e atıyor.
+    const text = html
+      .replace(/<a [^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi, (m, url, label) => `${label.trim()}: ${url}`)
+      .replace(/<br\s*\/?>/gi, '\n').replace(/<\/(p|h\d|div)>/gi, '\n\n')
+      .replace(/<[^>]+>/g, '').replace(/&lt;/g, '<').replace(/&amp;/g, '&')
+      .replace(/[ \t]+/g, ' ').replace(/\n\s*\n\s*\n+/g, '\n\n').trim();
+    const { error } = await resend.emails.send({ from: FROM, to, subject, html, text, reply_to: REPLY_TO });
     if (error) console.error('[Mailer] Gönderim hatası:', error);
   } catch (err) {
     console.error('[Mailer] Exception:', err.message);
