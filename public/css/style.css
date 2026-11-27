@@ -1948,3 +1948,65 @@ body.board-page #root.board-screen {
 @media (display-mode: standalone), (display-mode: fullscreen) {
   .fs-toggle { display: none !important; }
 }
+
+/* ========================================================
+   Cricket modları — "Bu el" şeridi + "Son el" özeti (Kasım 2026)
+   board.js + scorer.html ortak kullanır. Tablet ölçekleri clamp() ile.
+   ======================================================== */
+.cr-bottom-bar.cr-bottom-2 { grid-template-columns: 1fr 1fr; }
+.cr-visit-strip {
+  flex: 0 0 auto;
+  border: 2px solid #00d4ff;
+  border-radius: 10px;
+  background: #0f1a24;
+  padding: clamp(4px, 1vmin, 10px);
+}
+.cr-vs-head {
+  font-size: clamp(10px, 2.2vmin, 16px);
+  color: #7dd3fc;
+  font-weight: 700;
+  margin-bottom: clamp(3px, 0.7vmin, 6px);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.cr-vs-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr 1.15fr;
+  gap: clamp(4px, 1vmin, 10px);
+}
+.cr-vs-cell {
+  background: #1f2433;
+  border-radius: 8px;
+  text-align: center;
+  padding: clamp(3px, 0.8vmin, 8px) 2px;
+  min-width: 0;
+}
+.cr-vs-lbl {
+  font-size: clamp(14px, 3.6vmin, 30px);
+  font-weight: 800;
+  color: #f1f5f9;
+  line-height: 1.1;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.cr-vs-sub {
+  font-size: clamp(10px, 2.2vmin, 16px);
+  color: #94a3b8;
+  font-weight: 600;
+}
+.cr-vs-sub.cr-vs-pts { color: #4ade80; }
+.cr-vs-empty { background: transparent; border: 1px dashed #4b5563; }
+.cr-vs-empty .cr-vs-lbl { color: #6b7280; font-weight: 600; font-size: clamp(11px, 2.6vmin, 20px); }
+.cr-vs-miss .cr-vs-lbl { color: #94a3b8; }
+.cr-vs-total { background: #00d4ff; color: #04202b; }
+.cr-vs-tot-lbl { font-size: clamp(9px, 2vmin, 14px); font-weight: 700; color: #04202b; }
+.cr-vs-tot-num { font-size: clamp(16px, 4vmin, 32px); font-weight: 900; color: #04202b; line-height: 1.05; }
+.cr-vs-tot-sub { font-size: clamp(9px, 2vmin, 14px); font-weight: 600; color: #0c4a5c; }
+.cr-last {
+  font-size: clamp(9px, 1.9vmin, 14px);
+  color: #cbd5e1;
+  margin-top: 2px;
+  max-width: 100%;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.cr-last b { color: #4ade80; }
+.cr-score-col.cr-flip-active .cr-last { color: #333; }
+.cr-score-col.cr-flip-active .cr-last b { color: #15803d; }

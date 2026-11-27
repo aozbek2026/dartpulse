@@ -331,6 +331,117 @@ function renderMatch() {
   return renderX01Match(m);
 }
 
+// =====================================================================
+// CRICKET "BU EL" ŞERİDİ + "SON EL" ÖZETİ (Kasım 2026)
+// Tüm cricket modlarında (Cricket / FB Cezalı / Karambol) tuşlanan oklar,
+// her okun yazdığı puan/işaret ve elin toplamı tahtanın altında görünür.
+// AYNI MANTIK board.js'de de var (Konvansiyon #0) — değiştirirsen ikisini de güncelle.
+// =====================================================================
+function crDartLabel(d) {
+  if (!d || d.target == null || d.mult <= 0) return 'Iska';
+  const t = String(d.target);
+  if (t === 'D') return 'DOUBLE';
+  if (t === 'T') return 'TRIPLE';
+  if (t === 'H') return 'HOUSE';
+  if (t === '25') return d.mult === 2 ? 'D-BULL' : 'BULL';
+  return (d.mult === 3 ? 'T' : d.mult === 2 ? 'D' : 'S') + t;
+}
+// Sıradaki takımda oku atan oyuncunun adı (eşlide alt-oyuncu)
+function crThrowerName(m, slot) {
+  const e = slot === 1 ? m.entry1 : m.entry2;
+  if (!e) return '';
+  const pl = (e.player2 && m[`p${slot}_sub_turn`] === 2) ? e.player2 : e.player1;
+  return (pl && (pl.nickname || pl.name)) || '';
+}
+// Ok listesinin önizlemesi — sunucudaki motor kurallarıyla aynı hesap.
+// mode: 'cricket' | 'fb' | 'karambol'. fb'de penaltyMode = 'D'|'T'|'H'|null.
+function crVisitPreview(state, slot, darts, mode, penaltyMode) {
+  const pKey = `p${slot}`, oppKey = slot === 1 ? 'p2' : 'p1';
+  const marks = (state && state.marks) || {};
+  const cur = {};
+  const myM  = t => (cur[t] != null ? cur[t] : (marks[t]?.[pKey] || 0));
+  const oppM = t => (marks[t]?.[oppKey] || 0);
+  const dFallback = mode === 'fb' && myM('D') >= 3 && oppM('D') < 3;
+  const tFallback = mode === 'fb' && myM('T') >= 3 && oppM('T') < 3;
+  let totalPts = 0, totalMarks = 0;
+  const cells = darts.map(d => {
+    const label = crDartLabel(d);
+    if (!d || d.target == null || d.mult <= 0) return { label, sub: '', miss: true };
+    const t = String(d.target);
+    const N = parseInt(t);
+    if (mode === 'fb' && penaltyMode) {
+      const v = isNaN(N) ? 0 : d.mult * N;
+      totalPts += v;
+      return { label, sub: v ? `+${v}` : '', pts: v };
+    }
+    if (isNaN(N)) {
+      // D / T / H meta hedefi — 1 işaret, puan üretmez
+      const before = myM(t);
+      cur[t] = before + d.mult;
+      const used = Math.max(0, Math.min(d.mult, 3 - before));
+      totalMarks += used;
+      return { label, sub: used ? `${used} işaret` : 'kapalı' };
+    }
+    const before = myM(t);
+    const used = Math.max(0, Math.min(d.mult, 3 - before));
+    const extra = d.mult - used;
+    let pts = 0;
+    if (mode !== 'karambol') {
+      if (oppM(t) < 3) pts = extra * N;
+      else if (mode === 'fb' && ((d.mult === 2 && dFallback) || (d.mult === 3 && tFallback))) pts = d.mult * N;
+    }
+    cur[t] = before + d.mult;
+    totalMarks += used;
+    totalPts += pts;
+    let sub = '';
+    if (pts > 0) sub = `+${pts}`;
+    else if (used > 0) sub = `${used} işaret`;
+    else sub = '—';
+    return { label, sub, pts };
+  });
+  return { cells, totalPts, totalMarks, penalty: !!(mode === 'fb' && penaltyMode) };
+}
+function crVisitStripHtml(preview, who, showPts, title) {
+  const boxes = [0, 1, 2].map(i => {
+    const c = preview.cells[i];
+    if (!c) return `<div class="cr-vs-cell cr-vs-empty"><div class="cr-vs-lbl">${i + 1}. ok</div><div class="cr-vs-sub">&nbsp;</div></div>`;
+    const subCls = c.pts > 0 ? ' cr-vs-pts' : '';
+    return `<div class="cr-vs-cell${c.miss ? ' cr-vs-miss' : ''}"><div class="cr-vs-lbl">${c.label}</div><div class="cr-vs-sub${subCls}">${c.sub || '&nbsp;'}</div></div>`;
+  }).join('');
+  const total = showPts
+    ? `<div class="cr-vs-tot-lbl">Toplam</div><div class="cr-vs-tot-num">+${preview.totalPts}</div><div class="cr-vs-tot-sub">${preview.penalty ? 'ceza puanı' : `${preview.totalMarks} işaret`}</div>`
+    : `<div class="cr-vs-tot-lbl">Toplam</div><div class="cr-vs-tot-num">${preview.totalMarks}</div><div class="cr-vs-tot-sub">işaret</div>`;
+  return `
+    <div class="cr-visit-strip">
+      <div class="cr-vs-head">${title || 'Bu el'}${who ? ` — ${who}` : ''}</div>
+      <div class="cr-vs-row">${boxes}<div class="cr-vs-cell cr-vs-total">${total}</div></div>
+    </div>`;
+}
+// Sunucuya gönderilecek el özeti (Son el satırı için)
+function crVisitPayload(preview, who) {
+  return {
+    who: String(who || '').slice(0, 40),
+    darts: preview.cells.map(c => c.label),
+    pts: preview.totalPts,
+    marks: preview.totalMarks,
+  };
+}
+// Takım adının altındaki "Son el" satırı
+function crLastVisitHtml(state, slot, showPts) {
+  const lv = state && state.last_visit && state.last_visit[`p${slot}`];
+  if (!lv || !Array.isArray(lv.darts)) return `<div class="cr-last">&nbsp;</div>`;
+  const darts = lv.darts.length ? lv.darts.join(' · ') : 'Iska';
+  const tail = showPts ? `+${lv.pts || 0}` : `${lv.marks || 0} işaret`;
+  return `<div class="cr-last">Son el${lv.who ? ` (${lv.who})` : ''}: ${darts} <b>${tail}</b></div>`;
+}
+
+// Hızlı Skor: "Son el" özetini yerel cricket state'ine yaz (undo snapshot'ı state'i kopyaladığı için GERİ ile uyumlu)
+function crStampLocal(slot, visit) {
+  if (!G || !G.cricket_state) return;
+  G.cricket_state.last_visit = G.cricket_state.last_visit || {};
+  G.cricket_state.last_visit[`p${slot}`] = visit;
+}
+
 function renderCricketMatch(m) {
   const e1 = entryLabel(m.entry1);
   const e2 = entryLabel(m.entry2);
@@ -395,17 +506,19 @@ function renderCricketMatch(m) {
           <div class="cr-name">${e1}</div>
           <div class="cr-pts">${state.p1_score || 0}</div>
           <div class="cr-legs">${m.p1_legs || 0} leg</div>
+          ${crLastVisitHtml(state, 1, true)}
         </div>
         <div class="cr-score-col${!isTurn1 ? ' cr-flip-active' : ''}">
           <div class="cr-name">${e2}</div>
           <div class="cr-pts">${state.p2_score || 0}</div>
           <div class="cr-legs">${m.p2_legs || 0} leg</div>
+          ${crLastVisitHtml(state, 2, true)}
         </div>
       </div>
       <div class="cr-targets">${rows}</div>
-      <div class="cr-bottom-bar">
+      ${crVisitStripHtml(crVisitPreview(state, m.current_turn, cricketDarts, 'cricket'), crThrowerName(m, m.current_turn), true)}
+      <div class="cr-bottom-bar cr-bottom-2">
         <button class="cr-undo-btn" onclick="cricketUndoDart()" ${undoEnabled ? '' : 'disabled'}>← GERİ</button>
-        <div class="cr-dots">${dotsHtml}</div>
         <button class="cr-miss-btn" onclick="submitCricketDarts()" ${enterEnabled ? '' : 'disabled'}>${cricketDarts.length ? 'Enter' : '✕ Iska'}</button>
       </div>
     </div>
@@ -504,18 +617,20 @@ function renderFBCezaliMatch(m) {
           <div class="cr-name">${e1}</div>
           <div class="cr-pts">${state.p1_score || 0}</div>
           <div class="cr-legs">${m.p1_legs || 0} leg</div>
+          ${crLastVisitHtml(state, 1, true)}
         </div>
         <div class="cr-score-col${!isTurn1 ? ' cr-flip-active' : ''}">
           <div class="cr-name">${e2}</div>
           <div class="cr-pts">${state.p2_score || 0}</div>
           <div class="cr-legs">${m.p2_legs || 0} leg</div>
+          ${crLastVisitHtml(state, 2, true)}
         </div>
       </div>
       <div class="cr-targets cr-targets-fb">${rows}</div>
       ${modeBar}
-      <div class="cr-bottom-bar">
+      ${crVisitStripHtml(crVisitPreview(state, m.current_turn, fbDarts, 'fb', fbMetaMode), crThrowerName(m, m.current_turn), true, fbMetaMode ? `${fbMetaMode} CEZA` : 'Bu el')}
+      <div class="cr-bottom-bar cr-bottom-2">
         <button class="cr-undo-btn" onclick="fbUndoDart()" ${undoEnabled ? '' : 'disabled'}>← GERİ</button>
-        <div class="cr-dots">${dotsHtml}</div>
         <button class="cr-miss-btn" onclick="submitFBCezaliDarts()" ${enterEnabled ? '' : 'disabled'}>${fbDarts.length ? 'Enter' : '✕ Iska'}</button>
       </div>
     </div>
@@ -604,16 +719,18 @@ function renderKarambolMatch(m) {
         <div class="cr-score-col${isTurn1 ? ' cr-flip-active' : ''}">
           <div class="cr-name">${e1}</div>
           <div class="cr-pts" style="font-size:clamp(20px,5vmin,38px);">${m.p1_legs || 0} leg</div>
+          ${crLastVisitHtml(state, 1, false)}
         </div>
         <div class="cr-score-col${!isTurn1 ? ' cr-flip-active' : ''}">
           <div class="cr-name">${e2}</div>
           <div class="cr-pts" style="font-size:clamp(20px,5vmin,38px);">${m.p2_legs || 0} leg</div>
+          ${crLastVisitHtml(state, 2, false)}
         </div>
       </div>
       <div class="cr-targets cr-targets-fb">${rows}</div>
-      <div class="cr-bottom-bar">
+      ${crVisitStripHtml(crVisitPreview(state, m.current_turn, karambolDarts, 'karambol'), crThrowerName(m, m.current_turn), false)}
+      <div class="cr-bottom-bar cr-bottom-2">
         <button class="cr-undo-btn" onclick="karambolUndoDart()" ${undoEnabled ? '' : 'disabled'}>← GERİ</button>
-        <div class="cr-dots">${dotsHtml}</div>
         <button class="cr-miss-btn" onclick="submitKarambolDarts()" ${enterEnabled ? '' : 'disabled'}>${karambolDarts.length ? 'Enter' : '✕ Iska'}</button>
       </div>
     </div>
@@ -732,10 +849,10 @@ function renderX01Match(m) {
 // =====================================================================
 function cricketDart(target, mult) {
   if (!G || G.finished) return;
-  if (cricketDarts.length >= 3) return;
+  // Kasım 2026: 3. oktan sonra otomatik gönderim YOK — el Enter ile onaylanır
+  if (cricketDarts.length >= 3) return toast('3 ok girildi — onaylamak için Enter');
   cricketDarts.push({ target, mult });
-  if (cricketDarts.length === 3) submitCricketDarts();
-  else refresh();
+  refresh();
 }
 
 function cricketUndoDart() {
@@ -755,9 +872,11 @@ async function submitCricketDarts() {
     if (d.target == null || d.mult <= 0) continue;
     hits[d.target] = (hits[d.target] || 0) + d.mult;
   }
+  const visit = crVisitPayload(crVisitPreview(G.cricket_state, slot, cricketDarts, 'cricket'), G.players[slot]);
   cricketDarts = [];
   saveUndoSnapshot();
   applyCricketHits(slot, hits);
+  crStampLocal(slot, visit);
   postVisit(slot);
 }
 
@@ -828,7 +947,7 @@ function fbMetaTap(metaTarget) {
 
 function fbDart(target, mult) {
   if (!G || G.finished) return;
-  if (fbDarts.length >= 3) return;
+  if (fbDarts.length >= 3) return toast('3 ok girildi — onaylamak için Enter'); // el Enter ile onaylanır
   if (fbMetaMode) {
     if (target == null) {
       fbDarts.push({ target: null, mult: 0 });
@@ -852,13 +971,11 @@ function fbDart(target, mult) {
       fbDarts.push({ target: String(target), mult });
       fbMetaScore += value;
     }
-    if (fbDarts.length === 3) submitFBCezaliDarts();
-    else refresh();
+    refresh();
     return;
   }
   fbDarts.push({ target: target == null ? null : String(target), mult });
-  if (fbDarts.length === 3) submitFBCezaliDarts();
-  else refresh();
+  refresh();
 }
 
 function fbUndoDart() {
@@ -903,6 +1020,7 @@ async function submitFBCezaliDarts() {
       else if (d.mult === 3 && tFallback) extraScore += 3 * N;
     }
   }
+  const visit = crVisitPayload(crVisitPreview(st, slot, fbDarts, 'fb', fbMetaMode), G.players[slot]);
   fbDarts = []; const wasMode = fbMetaMode; fbMetaMode = null; fbMetaScore = 0;
   saveUndoSnapshot();
 
@@ -945,6 +1063,7 @@ async function submitFBCezaliDarts() {
   } else {
     G.currentTurn = slot === 1 ? 2 : 1;
   }
+  crStampLocal(slot, visit);
   postVisit(slot);
 }
 
@@ -953,15 +1072,14 @@ async function submitFBCezaliDarts() {
 // =====================================================================
 function karambolDart(target, mult) {
   if (!G || G.finished) return;
-  if (karambolDarts.length >= 3) return;
+  if (karambolDarts.length >= 3) return toast('3 ok girildi — onaylamak için Enter'); // el Enter ile onaylanır
   // H için visit başına 1 kez (3 ok = 1 H mark)
   if (target === 'H' && karambolDarts.some(d => d.target === 'H')) {
     toast('H bu visit\'te zaten kaydedildi');
     return;
   }
   karambolDarts.push({ target: target == null ? null : String(target), mult });
-  if (karambolDarts.length === 3) submitKarambolDarts();
-  else refresh();
+  refresh();
 }
 
 function karambolUndoDart() {
@@ -979,6 +1097,7 @@ async function submitKarambolDarts() {
   const pKey = `p${slot}`;
   const st = G.cricket_state;
   const targets = fbTargetsList(G.includeLow);
+  const visit = crVisitPayload(crVisitPreview(st, slot, karambolDarts, 'karambol'), G.players[slot]);
   saveUndoSnapshot();
   for (const d of karambolDarts) {
     if (d.target == null || d.mult <= 0) continue;
@@ -1003,6 +1122,7 @@ async function submitKarambolDarts() {
   } else {
     G.currentTurn = slot === 1 ? 2 : 1;
   }
+  crStampLocal(slot, visit);
   postVisit(slot);
 }
 

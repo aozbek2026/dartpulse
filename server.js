@@ -1187,6 +1187,26 @@ function cricketUndoSnapshot(matchId) {
   db.updateMatch(matchId, { cricket_undo_json: JSON.stringify(stack) });
 }
 
+// Cricket modları "Son el" özeti: tabletin gönderdiği el özetini (oklar, puan, işaret,
+// atan oyuncu) cricket_state_json.last_visit.pX'e yazar. Sadece görüntü içindir; skor
+// motoruna etkisi yok. Undo snapshot'ı state'i komple geri yüklediği için GERİ ile uyumlu.
+function stampLastVisit(matchId, slot, visit) {
+  if (!visit || typeof visit !== 'object' || (slot !== 1 && slot !== 2)) return;
+  const m = db.matchById(matchId);
+  if (!m || !m.cricket_state_json) return;
+  let st; try { st = JSON.parse(m.cricket_state_json); } catch { return; }
+  if (!st || typeof st !== 'object') return;
+  const toInt = v => { const n = Math.round(+v); return Number.isFinite(n) ? Math.max(0, Math.min(n, 10000)) : 0; };
+  st.last_visit = st.last_visit || {};
+  st.last_visit[`p${slot}`] = {
+    who: String(visit.who || '').slice(0, 40),
+    darts: (Array.isArray(visit.darts) ? visit.darts : []).slice(0, 3).map(x => String(x).slice(0, 12)),
+    pts: toInt(visit.pts),
+    marks: toInt(visit.marks),
+  };
+  db.updateMatch(matchId, { cricket_state_json: JSON.stringify(st) });
+}
+
 // Cricket: bir visit (3 ok) kaydı — hits: {20: 2, 19: 1, ...}
 app.post('/api/matches/:id/cricket-throw', (req, res) => {
   try {
@@ -1195,7 +1215,9 @@ app.post('/api/matches/:id/cricket-throw', (req, res) => {
     if (!hits || typeof hits !== 'object') return res.status(400).json({ error: 'hits gerekli' });
     const result = db.applyThrowIdempotent(clientThrowId, id, () => {
       cricketUndoSnapshot(id); // önce snapshot
-      return engine.recordCricketVisit(id, playerSlot, hits);
+      const r = engine.recordCricketVisit(id, playerSlot, hits);
+      stampLastVisit(id, playerSlot, req.body.visit);
+      return r;
     });
     if (result && result.duplicate) { io.emit('match:update', { matchId: id }); scheduleBroadcast(); return res.json({ duplicate: true }); }
     try { backup.triggerBackup(); } catch (_) {}
@@ -1222,7 +1244,9 @@ app.post('/api/matches/:id/fb-cezali-throw', (req, res) => {
     if (!allocation || typeof allocation !== 'object') return res.status(400).json({ error: 'allocation gerekli' });
     const result = db.applyThrowIdempotent(clientThrowId, id, () => {
       cricketUndoSnapshot(id);
-      return engine.recordFBCezaliVisit(id, playerSlot, allocation);
+      const r = engine.recordFBCezaliVisit(id, playerSlot, allocation);
+      stampLastVisit(id, playerSlot, req.body.visit);
+      return r;
     });
     if (result && result.duplicate) { io.emit('match:update', { matchId: id }); scheduleBroadcast(); return res.json({ duplicate: true }); }
     try { backup.triggerBackup(); } catch (_) {}
@@ -1249,7 +1273,9 @@ app.post('/api/matches/:id/karambol-throw', (req, res) => {
     if (!allocation || typeof allocation !== 'object') return res.status(400).json({ error: 'allocation gerekli' });
     const result = db.applyThrowIdempotent(clientThrowId, id, () => {
       cricketUndoSnapshot(id);
-      return engine.recordKarambolVisit(id, playerSlot, allocation);
+      const r = engine.recordKarambolVisit(id, playerSlot, allocation);
+      stampLastVisit(id, playerSlot, req.body.visit);
+      return r;
     });
     if (result && result.duplicate) { io.emit('match:update', { matchId: id }); scheduleBroadcast(); return res.json({ duplicate: true }); }
     try { backup.triggerBackup(); } catch (_) {}
