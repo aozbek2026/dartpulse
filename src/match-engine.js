@@ -411,7 +411,14 @@ function recordCricketVisit(matchId, playerSlot, hits) {
       result.legSummary.p2_legs = updated.p2_legs;
     }
   } else {
-    db.updateMatch(matchId, { current_turn: playerSlot === 1 ? 2 : 1 });
+    // Sıra değiştir + eşlide takım içi oyuncu sırasını ilerlet (FB Cezalı / Karambol ile aynı)
+    const turnUpdate = { current_turn: playerSlot === 1 ? 2 : 1 };
+    const entry1 = match.entry1_id ? db.entryById(match.entry1_id) : null;
+    if (entry1 && entry1.player2_id) {
+      const subCol = `p${playerSlot}_sub_turn`;
+      turnUpdate[subCol] = (match[subCol] === 1) ? 2 : 1;
+    }
+    db.updateMatch(matchId, turnUpdate);
   }
 
   return result;
