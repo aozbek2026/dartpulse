@@ -84,10 +84,16 @@
     <div id="error" class="err"></div>
 
     <form id="auth-form">
-      <label id="name-row" style="display:none">
-        İsim
-        <input type="text" id="name" placeholder="Adınız" />
-      </label>
+      <div id="name-row" style="display:none;gap:0.75rem;">
+        <label style="flex:1;min-width:0">
+          Ad
+          <input type="text" id="first-name" placeholder="Adınız" autocomplete="given-name" />
+        </label>
+        <label style="flex:1;min-width:0">
+          Soyad
+          <input type="text" id="last-name" placeholder="Soyadınız" autocomplete="family-name" />
+        </label>
+      </div>
       <label>
         E-posta
         <input type="email" id="email" required placeholder="ornek@dart.com" />
@@ -165,11 +171,18 @@ document.getElementById('auth-form').addEventListener('submit', async (e) => {
   errEl.classList.remove('show');
   const email = document.getElementById('email').value.trim();
   const password = document.getElementById('password').value;
-  const name = document.getElementById('name').value.trim();
+  const firstName = document.getElementById('first-name').value.trim();
+  const lastName = document.getElementById('last-name').value.trim();
+  if (mode === 'register' && (!firstName || !lastName)) {
+    errEl.textContent = 'Lütfen adınızı ve soyadınızı ayrı ayrı girin.';
+    errEl.classList.add('show');
+    return;
+  }
+  const name = (firstName + ' ' + lastName).trim();
 
   const captcha = getCaptchaToken();
   const url = mode === 'login' ? '/auth/login' : '/auth/register';
-  const body = mode === 'login' ? { email, password, captcha } : { email, password, name, captcha };
+  const body = mode === 'login' ? { email, password, captcha } : { email, password, name, first_name: firstName, last_name: lastName, captcha };
 
   try {
     const r = await fetch(url, {

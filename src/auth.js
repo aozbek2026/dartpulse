@@ -116,9 +116,19 @@ function optionalAuth(req, res, next) {
 
 // --- Route handlers ---
 async function registerHandler(req, res) {
-  const { email, password, name, captcha } = req.body || {};
+  const { email, password, captcha } = req.body || {};
   if (!email || !password) {
     return res.status(400).json({ error: 'Email ve şifre gerekli' });
+  }
+  // Ad + soyad ayrı alınır (bazı kullanıcılar tek kelime yazıyordu). Eski istemci
+  // yalnız `name` gönderirse en az iki kelime şartı aranır.
+  const firstName = String(req.body.first_name || '').trim();
+  const lastName = String(req.body.last_name || '').trim();
+  const name = (firstName || lastName)
+    ? `${firstName} ${lastName}`.trim()
+    : String(req.body.name || '').trim().replace(/\s+/g, ' ');
+  if ((firstName || lastName) ? (!firstName || !lastName) : name.split(' ').length < 2) {
+    return res.status(400).json({ error: 'Lütfen adınızı ve soyadınızı girin.' });
   }
   const ok = await verifyTurnstile(captcha, req.ip);
   if (!ok) return res.status(400).json({ error: 'Güvenlik doğrulaması başarısız. Lütfen tekrar deneyin.' });
@@ -132,7 +142,7 @@ async function registerHandler(req, res) {
   if (db.userByEmail(normEmail)) {
     return res.status(400).json({ error: 'Bu email zaten kayıtlı' });
   }
-  const u = db.createUser(normEmail, hashPassword(password), (name || '').trim() || null);
+  const u = db.createUser(normEmail, hashPassword(password), name);
   // E-posta doğrulama token'ı oluştur ve gönder
   const verifyToken = crypto.randomBytes(32).toString('hex');
   db.setVerifyToken(u.id, verifyToken);
