@@ -236,6 +236,11 @@ async function withdrawSession(sid) {
 }
 
 // ── Turnuvalarım ──
+let MINE_SORT = 'new', MINE_Q = '', MINE_DATA = null;
+function mineSetSort(v){ MINE_SORT = v; renderMine(); }
+function mineSetQ(v){ MINE_Q = v; renderMine(); }
+function mineTs(d){ const t = d ? Date.parse(d) : NaN; return isNaN(t) ? null : t; }
+function mineMatch(txt){ const q = MINE_Q.trim().toLocaleLowerCase('tr'); return !q || String(txt||'').toLocaleLowerCase('tr').includes(q); }
 async function loadMine() {
   const box = document.getElementById('tn-mine');
   try {
@@ -244,8 +249,17 @@ async function loadMine() {
       tnApi('/api/my-session-registrations').catch(() => ({ registrations: [] })),
       tnApi('/api/my-competitions').catch(() => ({ competitions: [] })),
     ]);
+    MINE_DATA = { registrations, sRes, cRes };
+    renderMine();
+  } catch (e) { box.innerHTML = `<div class="tn-empty">Hata: ${esc(e.message)}</div>`; }
+}
+function renderMine() {
+  const box = document.getElementById('tn-mine');
+  if (!MINE_DATA) return;
+  const { registrations, sRes, cRes } = MINE_DATA;
+  try {
     // Oyuncusu olduğum lig/sezonlar → genel klasman (Ekim 2026)
-    const comps = (cRes && cRes.competitions) || [];
+    const comps = ((cRes && cRes.competitions) || []).filter(c => mineMatch(c.name));
     const cCards = comps.map(c => `
         <div class="tn-card">
           <div class="tn-card-top">
@@ -259,12 +273,22 @@ async function loadMine() {
             </div>
           </div>
         </div>`).join('');
-    const active = registrations.filter(r => r.status !== 'withdrawn');
-    const sActive = ((sRes && sRes.registrations) || []).filter(r => r.status !== 'withdrawn');
-    if (!active.length && !sActive.length && !comps.length) {
+    const allT = registrations.filter(r => r.status !== 'withdrawn');
+    const allS = ((sRes && sRes.registrations) || []).filter(r => r.status !== 'withdrawn');
+    const toolbar = `<div style="display:flex;gap:0.5rem;flex-wrap:wrap;margin:0 0 0.9rem">
+      <input id="mine-q" type="search" placeholder="🔍 Turnuva ara…" value="${esc(MINE_Q)}" oninput="mineSetQ(this.value)"
+        style="flex:1;min-width:180px;padding:0.55rem 0.8rem;border-radius:8px;border:1px solid #2b3150;background:#141826;color:#fff">
+      <select onchange="mineSetSort(this.value)" style="padding:0.55rem 0.8rem;border-radius:8px;border:1px solid #2b3150;background:#141826;color:#fff">
+        <option value="new"${MINE_SORT==='new'?' selected':''}>Yeniden eskiye</option>
+        <option value="old"${MINE_SORT==='old'?' selected':''}>Eskiden yeniye</option>
+      </select></div>`;
+    if (!allT.length && !allS.length && !((cRes && cRes.competitions) || []).length) {
       box.innerHTML = '<div class="tn-empty">Henüz bir turnuvaya kayıt olmadınız.</div>'; return;
     }
-    const tCards = active.map(r => {
+    const active = allT.filter(r => mineMatch(r.tournament_name + ' ' + (r.category||'')));
+    const sActive = allS.filter(r => mineMatch(r.competition_name + ' ' + (r.session_name||'') + ' ' + (r.category||'')));
+    const items = [];
+    active.forEach(r => items.push({ ts: mineTs(r.event_date), id: r.tournament_id || 0, html: (() => {
       const date = fmtDate(r.event_date);
       return `
         <div class="tn-card">
@@ -280,8 +304,8 @@ async function loadMine() {
             </div>
           </div>
         </div>`;
-    }).join('');
-    const sCards = sActive.map(r => {
+    })() }));
+    sActive.forEach(r => items.push({ ts: mineTs(r.session_date), id: r.tournament_id || 0, html: (() => {
       const date = fmtDate(r.session_date);
       return `
         <div class="tn-card">
@@ -300,10 +324,19 @@ async function loadMine() {
             </div>
           </div>
         </div>`;
-    }).join('');
-    box.innerHTML = (cCards ? `<div class="tn-sub" style="margin:0.2rem 0 0.6rem;font-size:0.8rem;color:var(--text-dim);text-transform:uppercase;letter-spacing:.08em">Liglerim & Sezonlarım</div>${cCards}` : '')
+    })() }));
+    const dir = MINE_SORT === 'old' ? 1 : -1;
+    items.sort((a, b) => {
+      const at = a.ts ?? a.id * 1e3, bt = b.ts ?? b.id * 1e3;
+      return a.ts != null && b.ts != null ? (at - bt) * dir : (a.ts == null) - (b.ts == null) || (a.id - b.id) * dir;
+    });
+    const tCards = items.map(x => x.html).join(''), sCards = '';
+    const none = !tCards && !cCards ? '<div class="tn-empty">Aramayla eşleşen turnuva yok.</div>' : '';
+    const prevFocus = document.activeElement && document.activeElement.id === 'mine-q';
+    box.innerHTML = toolbar + none + (cCards ? `<div class="tn-sub" style="margin:0.2rem 0 0.6rem;font-size:0.8rem;color:var(--text-dim);text-transform:uppercase;letter-spacing:.08em">Liglerim & Sezonlarım</div>${cCards}` : '')
       + ((tCards || sCards) ? `<div class="tn-sub" style="margin:1.2rem 0 0.6rem;font-size:0.8rem;color:var(--text-dim);text-transform:uppercase;letter-spacing:.08em">Kayıtlarım</div>` : '')
       + tCards + sCards;
+    if (prevFocus) { const i = document.getElementById('mine-q'); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }
   } catch (e) { box.innerHTML = `<div class="tn-empty">Hata: ${esc(e.message)}</div>`; }
 }
 // Turnuva başladıysa/bittiyse izleyici ekranında detay (braket, maçlar, klasman)
