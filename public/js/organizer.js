@@ -1092,7 +1092,16 @@ function tourSummaryHtml(t) {
   const fmtName = { single_elim: 'Tek eleme', double_elim: 'Çift eleme', round_robin: 'Round robin' }[st0?.format] || (st0?.format || '-');
   const ov = cfg.round_overrides || {};
   const ovKeys = Object.keys(ov);
-  const ovTxt = ovKeys.length ? ovKeys.map(k => `${k}: ${ov[k].legs ? 'ilk ' + ov[k].legs + ' leg' : ''}${ov[k].sets ? ' / ' + ov[k].sets + ' set' : ''}`).join(', ') : 'yok (hepsi varsayılan)';
+  // losers-* aynı değerdeyse tek satırda topla (lb_legs 1..40 tüm turları doldurur)
+  const _ovFmt = o => `${o.legs ? 'ilk ' + o.legs + ' leg' : ''}${o.sets ? ' / ' + o.sets + ' set' : ''}`;
+  const _lbKeys = ovKeys.filter(k => k.startsWith('losers-'));
+  const _lbVals = new Set(_lbKeys.map(k => _ovFmt(ov[k])));
+  if (_lbKeys.length > 1 && _lbVals.size === 1) {
+    const rest = ovKeys.filter(k => !k.startsWith('losers-')).map(k => `${k.startsWith('final-') ? 'Final' : k}: ${_ovFmt(ov[k])}`);
+    rest.push(`Loser braket: ${[..._lbVals][0]}`);
+    ovKeys.length = 0; var _ovCompact = rest.join(', ');
+  }
+  const ovTxt = (typeof _ovCompact === 'string') ? _ovCompact : ovKeys.length ? ovKeys.map(k => `${k}: ${ov[k].legs ? 'ilk ' + ov[k].legs + ' leg' : ''}${ov[k].sets ? ' / ' + ov[k].sets + ' set' : ''}`).join(', ') : 'yok (hepsi varsayılan)';
   const seeded = (t.entries || []).filter(e => e.seed != null && e.seed !== '').length;
   const boards = (state.boards || []).filter(b => b.tournament_id === t.id).length;
   const warn = [];
@@ -1574,9 +1583,9 @@ function showOrgConfirm(message, okLabel = 'Evet', cancelLabel = 'İptal') {
     const overlay = document.createElement('div');
     overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.6);display:flex;align-items:center;justify-content:center;z-index:9999;padding:1rem;';
     overlay.innerHTML = `
-      <div style="background:var(--surface);border:1px solid var(--border);border-radius:16px;padding:2rem;max-width:420px;width:100%;">
-        <div style="font-size:1rem;line-height:1.5;margin-bottom:1.5rem;white-space:pre-line;">${message}</div>
-        <div style="display:flex;gap:0.75rem;justify-content:flex-end;">
+      <div style="background:var(--surface);border:1px solid var(--border);border-radius:16px;padding:clamp(1rem,4vw,2rem);max-width:420px;width:100%;max-height:calc(100dvh - 2rem);max-height:calc(100vh - 2rem);display:flex;flex-direction:column;">
+        <div style="font-size:1rem;line-height:1.5;margin-bottom:1.2rem;white-space:pre-line;overflow-y:auto;flex:1 1 auto;min-height:0;-webkit-overflow-scrolling:touch;">${message}</div>
+        <div style="display:flex;gap:0.75rem;justify-content:flex-end;flex-shrink:0;flex-wrap:wrap;">
           <button id="oc-no" style="padding:0.65rem 1.25rem;border-radius:8px;border:1px solid var(--border);background:var(--surface-2);color:var(--text);font-size:0.95rem;cursor:pointer;">${cancelLabel}</button>
           <button id="oc-yes" style="padding:0.65rem 1.25rem;border-radius:8px;border:none;background:var(--accent);color:#000;font-size:0.95rem;font-weight:700;cursor:pointer;">${okLabel}</button>
         </div>
