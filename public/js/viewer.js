@@ -66,6 +66,11 @@ function onTourChange(val) {
   resolveNumericTourFallback(true);
 }
 window.onTourChange = onTourChange;
+// Geçmiş listesinden eski turnuvayı aç: seç + yukarı kaydır.
+window.selectTournamentFromPast = function (id) {
+  onTourChange(String(id));
+  try { window.scrollTo({ top: 0, behavior: 'smooth' }); } catch (_e) {}
+};
 
 // İzleyici linkini panoya kopyala. Bir turnuva seçiliyse o turnuvanın
 // doğrudan linki (?t=ID), değilse genel izleyici sayfası kopyalanır.
@@ -110,7 +115,8 @@ function fallbackCopy(text, done) {
 // Görünür turnuvaları döndüren ortak helper.
 // base verilmezse state.tournaments kullanılır.
 function getVisibleTournaments(base) {
-  const list = base || state.tournaments || [];
+  // Hafif (eski, bitmiş, açılmamış) turnuvalar canlı listelere girmez — Ara 2026.
+  const list = (base || state.tournaments || []).filter(t => !t.light);
   if (selectedTourId == null) return list;
   return list.filter(t => t.id === selectedTourId);
 }
@@ -166,8 +172,37 @@ function parseCfg(json) {
   try { return json ? JSON.parse(json) : {}; } catch (_e) { return {}; }
 }
 
+// Hafif gelen eski turnuvaların açılmış tam verisi (Ara 2026).
+const fullCache = {};
+const _fullLoading = {};
+function mergeFull(s) {
+  if (s && Array.isArray(s.tournaments)) {
+    s.tournaments = s.tournaments.map(t => (t.light && fullCache[t.id]) ? { ...t, ...fullCache[t.id], light: false } : t);
+  }
+  return s;
+}
+// Seçili turnuva hafifse tam verisini çek (önce sahibin ucu, olmazsa public uç).
+function ensureSelectedFull() {
+  if (selectedTourId == null) return;
+  const t = (state.tournaments || []).find(x => x.id === selectedTourId);
+  if (!t || !t.light || fullCache[t.id] || _fullLoading[t.id]) return;
+  _fullLoading[t.id] = true;
+  const id = t.id;
+  fetch('/api/tournaments/' + id + '/full')
+    .then(r => r.ok ? r.json() : fetch('/api/public/tournament-by-id/' + id).then(r2 => r2.ok ? r2.json() : null))
+    .then(data => {
+      const ft = data && data.tournament;
+      if (!ft) return;
+      fullCache[id] = { stages: ft.stages, matches: ft.matches, entries: ft.entries, report: ft.report, avg3ByEntry: ft.avg3ByEntry };
+      mergeFull(state);
+      render();
+    })
+    .catch(() => {})
+    .finally(() => { delete _fullLoading[id]; });
+}
+
 socket.on('state', (s) => {
-  state = s;
+  state = mergeFull(s);
   mergeTokenTournament();
   render();
   // Sayısal id linki state'te yoksa (başka kullanıcının turnuvası) public uçtan çek
@@ -238,6 +273,7 @@ socket.on('match:update', (data) => {
 });
 
 function render() {
+  ensureSelectedFull();
   renderTourSelector();
   renderLive();
   renderStandings();
@@ -1027,7 +1063,8 @@ function renderRecent() {
 function renderPast() {
   const host = document.getElementById('past-host');
   if (!host) return;
-  const finished = getVisibleTournaments(state.tournaments.filter(t => t.status === 'finished'));
+  const finAll = (state.tournaments || []).filter(t => t.status === 'finished');
+  const finished = selectedTourId == null ? finAll : finAll.filter(t => t.id === selectedTourId);
   if (!finished.length) {
     const msg = selectedTourId != null
       ? 'Seçili turnuva henüz tamamlanmadı'
@@ -1036,6 +1073,25 @@ function renderPast() {
     return;
   }
   host.innerHTML = finished.map(t => {
+    if (t.light) {
+      const sm = t.summary || {};
+      const stagesL = (t.stages || []).map(s => formatLabel(s.format)).join(' + ');
+      return `
+      <div class="card" style="margin-bottom: 1rem;">
+        <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem;">
+          <div>
+            <div style="font-weight: 600; font-size: 1.05rem; margin-bottom: 0.25rem;">🏆 ${escapeHtml(t.name)}</div>
+            <div style="color: var(--text-dim); font-size: 0.85rem;">
+              ${modeLabel(t.game_mode)} · ${stagesL} · ${sm.entry_count || 0} katılımcı · ${sm.finished_matches || 0} maç
+            </div>
+            <div style="margin-top: 0.5rem; font-size: 0.88rem;">
+              Şampiyon: <strong style="color: var(--accent);">${escapeHtml(sm.champion || '—')}</strong>
+            </div>
+          </div>
+          <button class="secondary" style="font-size:0.8rem;padding:0.3rem 0.6rem" onclick="selectTournamentFromPast(${t.id})">📂 Braketi aç</button>
+        </div>
+      </div>`;
+    }
     // Son aşamanın final maçını bul → şampiyonu belirle
     const finalMatch = [...t.matches].reverse().find(m =>
       m.status === 'finished' && (m.bracket === 'final' || m.round === Math.max(...t.matches.map(x => x.round || 0)))

@@ -314,9 +314,29 @@ function flushBroadcast() {
   }
   for (const [, g] of groups) {
     const snap = g.boardMode ? getBoardSnapshot(g.uid) : getSnapshot(g.uid);
+    if (!g.boardMode) _connectSnapCache.set(g.uid == null ? '__public__' : g.uid, { at: Date.now(), snap });
     io.to(g.ids).emit('state', snap);
   }
 }
+
+// BELLEK (Ara 2026): Yeni bağlanan socket'e verilen tam snapshot kısa süre
+// paylaşılır. Wifi dalgalanmasında 10 tablet aynı anda yeniden bağlanınca 10
+// ayrı büyük paket kurulmaz. Veri en fazla 2 sn eski olabilir; sonraki yayın tazeler.
+const _connectSnapCache = new Map(); // uid|'__public__' -> { at, snap }
+const CONNECT_SNAP_TTL_MS = 2000;
+function connectSnapshot(uid) {
+  const key = uid == null ? '__public__' : uid;
+  const now = Date.now();
+  const c = _connectSnapCache.get(key);
+  if (c && now - c.at < CONNECT_SNAP_TTL_MS) return c.snap;
+  const snap = getSnapshot(uid);
+  _connectSnapCache.set(key, { at: now, snap });
+  return snap;
+}
+setInterval(() => {
+  const now = Date.now();
+  for (const [k, c] of _connectSnapCache) if (now - c.at > CONNECT_SNAP_TTL_MS) _connectSnapCache.delete(k);
+}, 30 * 1000).unref();
 
 let _broadcastTimer = null;
 // İzleyici/TV/organizatör panelinin tazelenme aralığı. Skoru giren tablet
@@ -354,17 +374,92 @@ setInterval(() => {
   for (const [k, c] of _reportCache) if (now - c.at > REPORT_TTL_MS * 4) _reportCache.delete(k);
 }, 60 * 1000).unref();
 
+// ---- Hafif snapshot + turnuva arşivi (Ara 2026) ----
+// Canlı yayına yalnız devam eden / taslak / son 12 saatte biten turnuvalar TAM
+// gider. Daha eski bitmiş turnuvalar "hafif" gider (ad, aşamalar, özet); detayı
+// tıklanınca /api/tournaments/:id/full ile arşivden gelir. Veri SİLİNMEZ.
+// Acil geri dönüş: Render env SNAPSHOT_LIGHT_FINISHED=0 → eski davranış.
+const LIGHT_FINISHED = process.env.SNAPSHOT_LIGHT_FINISHED !== '0';
+const LIGHT_AFTER_MS = 12 * 60 * 60 * 1000;
+function _tsMs(x) { if (!x) return 0; const v = Date.parse(String(x).replace(' ', 'T') + (String(x).includes('Z') ? '' : 'Z')); return isNaN(v) ? 0 : v; }
+function _entryLbl(e) {
+  if (!e) return null;
+  const n = (p) => (p && (p.nickname || p.name)) || '?';
+  return e.player2 ? `${n(e.player1)} / ${n(e.player2)}` : n(e.player1);
+}
+function buildTournamentPayload(tid) {
+  return {
+    stages: db.stagesForTournament(tid),
+    matches: db.matchesForTournament(tid),
+    entries: db.entriesForTournament(tid),
+    report: db.tournamentPlayerReport(tid),
+    avg3ByEntry: db.avg3ByEntry(tid),
+  };
+}
+function buildTournamentSummary(p) {
+  const matches = p.matches || [];
+  const fm = matches.filter(m => m.bracket === 'final' && m.status === 'finished')
+    .sort((x, y) => (y.is_reset_final || 0) - (x.is_reset_final || 0))[0];
+  let champion = null;
+  if (fm && fm.winner_entry_id) {
+    const e = (p.entries || []).find(x => x.id === fm.winner_entry_id);
+    champion = _entryLbl(e);
+  }
+  return {
+    champion,
+    entry_count: (p.entries || []).length,
+    finished_matches: matches.filter(m => m.status === 'finished' && m.entry1_id && m.entry2_id).length,
+    last_finished: matches.reduce((a, m) => (m.finished_at && m.finished_at > a ? m.finished_at : a), ''),
+  };
+}
+// Arşivi gerekiyorsa (yoksa / veri değiştiyse) yeniden kurar. wantPayload=false
+// iken yalnız özet döner (yayın yolu — büyük payload okunmaz).
+function ensureArchive(tid, fp, wantPayload) {
+  if (fp == null) { const f = db.tournamentFingerprints([tid]).get(tid); fp = f ? f.fp : ''; }
+  const row = wantPayload ? db.archivePayload(tid) : db.archiveMeta(tid);
+  if (row && row.fingerprint === fp) {
+    if (wantPayload) return { payload: JSON.parse(row.payload_json) };
+    return { summary: JSON.parse(row.summary_json || '{}') };
+  }
+  const payload = buildTournamentPayload(tid);
+  const summary = buildTournamentSummary(payload);
+  db.saveArchive(tid, fp, JSON.stringify(summary), JSON.stringify(payload));
+  return { payload, summary };
+}
+// Tam turnuva nesnesi: bitmişse arşivden, değilse canlı.
+function fullTournament(t) {
+  if (t.status === 'finished') {
+    try { return { ...t, ...ensureArchive(t.id, null, true).payload }; } catch (e) { console.error('[archive]', e.message); }
+  }
+  return { ...t, stages: db.stagesForTournament(t.id), matches: db.matchesForTournament(t.id),
+    entries: db.entriesForTournament(t.id), report: cachedReport(t.id), avg3ByEntry: db.avg3ByEntry(t.id) };
+}
+
 function getSnapshot(userId = null) {
+  const ts = db.allTournaments(userId);
+  const now = Date.now();
+  const fin = LIGHT_FINISHED ? ts.filter(t => t.status === 'finished') : [];
+  let fps = new Map();
+  try { fps = fin.length ? db.tournamentFingerprints(fin.map(t => t.id)) : new Map(); } catch (e) { console.error('[snapshot fp]', e.message); }
   return {
     players: db.allPlayers(userId),
-    tournaments: db.allTournaments(userId).map(t => ({
-      ...t,
-      stages: db.stagesForTournament(t.id),
-      matches: db.matchesForTournament(t.id),
-      entries: db.entriesForTournament(t.id),
-      // Klasman için entry başına agregat istatistikler (3-ok ort, leg, 180 vs.)
-      report: t.status !== 'draft' ? cachedReport(t.id) : [],
-    })),
+    tournaments: ts.map(t => {
+      const f = fps.get(t.id);
+      if (f && f.lastFinished && now - _tsMs(f.lastFinished) > LIGHT_AFTER_MS) {
+        try {
+          const a = ensureArchive(t.id, f.fp, false);
+          return { ...t, light: true, stages: db.stagesForTournament(t.id), matches: [], entries: [], report: [], summary: a.summary };
+        } catch (e) { console.error('[snapshot light]', e.message); }
+      }
+      return {
+        ...t,
+        stages: db.stagesForTournament(t.id),
+        matches: db.matchesForTournament(t.id),
+        entries: db.entriesForTournament(t.id),
+        // Klasman için entry başına agregat istatistikler (3-ok ort, leg, 180 vs.)
+        report: t.status !== 'draft' ? cachedReport(t.id) : [],
+      };
+    }),
     boards: db.allBoards(userId).map(b => ({
       ...b,
       currentMatch: b.current_match_id ? db.matchById(b.current_match_id) : null,
@@ -1842,7 +1937,7 @@ io.on('connection', (socket) => {
   socket.data = socket.data || {};
   socket.data.userId = uid;
 
-  socket.emit('state', getSnapshot(uid));
+  socket.emit('state', connectSnapshot(uid));
 
   socket.on('board:subscribe', (boardId) => {
     socket.join(`board:${boardId}`);
@@ -2247,6 +2342,20 @@ app.delete('/api/tournaments/:id/share', auth.requireOrganizer, (req, res) => {
   }
 });
 
+// Sahibin/admin'in tam turnuva verisi (hafif gelen eski turnuvayı açmak için).
+app.get('/api/tournaments/:id/full', auth.requireAuth, (req, res) => {
+  try {
+    const t = db.tournamentById(+req.params.id);
+    if (!t) return res.status(404).json({ error: 'Turnuva bulunamadı' });
+    const isAdmin = req.user && req.user.role === 'admin';
+    if (!isAdmin && t.user_id !== req.user.id) return res.status(403).json({ error: 'Erişim yok' });
+    res.json({ tournament: fullTournament(t) });
+  } catch (e) {
+    console.error('GET /api/tournaments/:id/full:', e);
+    res.status(500).json({ error: e.message });
+  }
+});
+
 // --- PUBLIC (auth'suz) izleyici endpoint'leri ---
 // Token ile turnuva verisi (braket + maclar + klasman). Login GEREKMEZ.
 // Bitmis turnuva da bu uctan gorunur (socket'te yalniz running oldugu icin).
@@ -2255,17 +2364,7 @@ app.get('/api/public/tournament/:token', (req, res) => {
     const t = db.tournamentByPublicToken(req.params.token);
     if (!t) return res.status(404).json({ error: 'Paylasim bulunamadi' });
     if (t.status === 'draft') return res.status(404).json({ error: 'Henuz baslamadi' });
-    res.json({
-      id: t.id,
-      tournament: {
-        ...t,
-        stages: db.stagesForTournament(t.id),
-        matches: db.matchesForTournament(t.id),
-        entries: db.entriesForTournament(t.id),
-        report: cachedReport(t.id),
-        avg3ByEntry: db.avg3ByEntry(t.id),
-      },
-    });
+    res.json({ id: t.id, tournament: fullTournament(t) });
   } catch (e) {
     console.error('GET /api/public/tournament/:token:', e);
     res.status(500).json({ error: e.message });
@@ -2283,17 +2382,7 @@ app.get('/api/public/tournament-by-id/:id', (req, res) => {
     if (t.status === 'draft') return res.status(404).json({ error: 'Henuz baslamadi' });
     if (t.hidden_from_public) return res.status(404).json({ error: 'Gizli' });
     if (/^__team_pool_/.test(t.name || '')) return res.status(404).json({ error: 'Bulunamadi' });
-    res.json({
-      id: t.id,
-      tournament: {
-        ...t,
-        stages: db.stagesForTournament(t.id),
-        matches: db.matchesForTournament(t.id),
-        entries: db.entriesForTournament(t.id),
-        report: cachedReport(t.id),
-        avg3ByEntry: db.avg3ByEntry(t.id),
-      },
-    });
+    res.json({ id: t.id, tournament: fullTournament(t) });
   } catch (e) {
     console.error('GET /api/public/tournament-by-id/:id:', e);
     res.status(500).json({ error: e.message });

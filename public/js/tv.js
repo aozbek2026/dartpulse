@@ -60,6 +60,8 @@ function startRotate() {
 
 // ========== Socket.IO ==========
 socket.on('state', (s) => {
+  // Eski bitmiş (hafif) turnuvalar TV rotasyonuna girmez — Ara 2026.
+  if (s && Array.isArray(s.tournaments)) s.tournaments = s.tournaments.filter(t => !t.light);
   state = s;
   renderAll();
   applyActive();
@@ -162,7 +164,7 @@ function buildStandings(t) {
 function activeTournament() {
   // Önce devam eden, yoksa son bitmiş
   const tourns = state.tournaments.filter(t => t.status !== 'draft');
-  return tourns.find(t => t.status === 'active') || tourns[0] || null;
+  return tourns.find(t => t.status === 'running' || t.status === 'active') || tourns[0] || null;
 }
 
 // ========== Render: Header ==========

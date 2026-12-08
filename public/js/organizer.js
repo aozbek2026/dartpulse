@@ -15,8 +15,66 @@ let pickerSearch = '';
 let dragSrcIndex = null;
 
 const socket = io();
+// Hafif gelen (eski, bitmiş) turnuvaların açılmış tam verisi — Ara 2026.
+const fullCache = {};
+function mergeFull(s) {
+  if (s && Array.isArray(s.tournaments)) {
+    s.tournaments = s.tournaments.map(t => (t.light && fullCache[t.id]) ? { ...t, ...fullCache[t.id], light: false } : t);
+  }
+  return s;
+}
+async function ensureFullTournament(id) {
+  if (fullCache[id]) return true;
+  try {
+    const r = await fetch('/api/tournaments/' + id + '/full').then(x => x.json());
+    if (!r || !r.tournament) { toast('Turnuva yüklenemedi' + (r && r.error ? ': ' + r.error : '')); return false; }
+    const t = r.tournament;
+    fullCache[id] = { stages: t.stages, matches: t.matches, entries: t.entries, report: t.report, avg3ByEntry: t.avg3ByEntry };
+    mergeFull(state);
+    return true;
+  } catch (e) { toast('Turnuva yüklenemedi: ' + e.message); return false; }
+}
+async function openLightTournament(id, btn) {
+  if (btn) { btn.disabled = true; btn.textContent = 'Yükleniyor…'; }
+  if (await ensureFullTournament(id)) render();
+  else if (btn) { btn.disabled = false; btn.textContent = '📂 Braketi aç'; }
+}
+window.openLightTournament = openLightTournament;
+function renderLightTournament(t) {
+  const sm = t.summary || {};
+  const st0 = (t.stages || [])[0];
+  const fmt = { single_elim: 'Tek eleme', double_elim: 'Çift eleme', round_robin: 'Round robin' }[st0?.format] || '';
+  const date = (sm.last_finished || t.created_at || '').slice(0, 10).split('-').reverse().join('.');
+  const meta = [modeLabel(t.game_mode), fmt, sm.entry_count ? `${sm.entry_count} katılımcı` : null,
+    sm.finished_matches ? `${sm.finished_matches} maç` : null, date || null].filter(Boolean).join(' · ')
+    + (sm.champion ? ' · 🏆 ' + escapeHtml(sm.champion) : '');
+  const it = (label, fn, show = true, cls = '') => show ? `<div class="ov2-it ${cls}" onclick="ov2CloseMenus();${fn}">${label}</div>` : '';
+  const menu = [
+    it('🔗 İzleyici linki', `openTournamentShareModal(${t.id})`),
+    it('🖨️ Braket PDF', `printTournamentBracket(${t.id})`),
+    it('🎫 Etkinlik ayarları', `showEventSettings(${t.id})`),
+    it('👁 Listeden kaldır', `hideFromPublic(${t.id}, this)`, !t.hidden_from_public),
+  ].join('') + `<hr>${it('🗑 Turnuvayı sil', `deleteTournament(${t.id})`, true, 'danger')}`;
+  return `
+    <div class="card ov2-card" id="tournament-${t.id}">
+      <div class="ov2-head">
+        <div style="min-width:0">
+          <div class="ov2-title">${escapeHtml(t.name)} <span class="ov2-badge b-done">BİTTİ</span></div>
+          <div class="ov2-meta">${meta}</div>
+        </div>
+        <div class="ov2-actions">
+          <button class="ov2-btn ghost" onclick="openLightTournament(${t.id}, this)">📂 Braketi aç</button>
+          <div class="ov2-menuwrap">
+            <button class="ov2-btn ghost ov2-more" title="Diğer işlemler" onclick="ov2ToggleMenu(event, ${t.id})">⋯</button>
+            <div class="ov2-menu" id="ov2-menu-${t.id}" hidden>${menu}</div>
+          </div>
+        </div>
+      </div>
+    </div>`;
+}
+
 socket.on('state', (s) => {
-  state = s;
+  state = mergeFull(s);
   render();
   if (window._ov2Open) { const mm = document.getElementById('ov2-menu-' + window._ov2Open); if (mm) mm.hidden = false; }
   if (window._dashTid) renderDashboard();
@@ -2051,6 +2109,7 @@ function renderPastTournaments() {
 }
 
 function renderTournament(t) {
+  if (t.light) return renderLightTournament(t);
   const hold = t.status === 'running' && tourHold(t);
   const stage = t.status === 'draft' ? 0 : hold ? 1 : t.status === 'running' ? 2 : 3;
   const badge = ['<span class="ov2-badge b-draft">TASLAK</span>', '<span class="ov2-badge b-hold">BEKLEMEDE</span>',
@@ -2161,8 +2220,9 @@ function renderTournament(t) {
 }
 
 // Braket PDF (yatay A4, 32'lik dilim sayfaları) — pdf-print.js
-function printTournamentBracket(tid) {
-  const t = state.tournaments.find(x => x.id === tid);
+async function printTournamentBracket(tid) {
+  let t = state.tournaments.find(x => x.id === tid);
+  if (t && t.light) { if (!(await ensureFullTournament(tid))) return; t = state.tournaments.find(x => x.id === tid); render(); }
   if (!t) return;
   const elim = t.stages.find(s => s.format !== 'round_robin');
   const stage = elim || t.stages[0];

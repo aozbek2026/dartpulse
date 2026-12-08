@@ -273,6 +273,17 @@ function init() {
       created_at TEXT DEFAULT CURRENT_TIMESTAMP
     );
 
+    -- Biten turnuvanın hazır kopyası (arşiv). Yeni tablo — mevcut şemaya dokunmaz.
+    -- fingerprint: maç sayısı + son bitiş + kazananlar + oyuncu adları; veri
+    -- değişirse (maç yeniden açıldı, isim düzeltildi) kopya kendiliğinden yenilenir.
+    CREATE TABLE IF NOT EXISTS tournament_archives (
+      tournament_id INTEGER PRIMARY KEY,
+      fingerprint TEXT,
+      summary_json TEXT,
+      payload_json TEXT,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+
     -- =========================================================
     --  LIG & SEZON SISTEMI (Dilim 1: temel tablolar)
     -- =========================================================
@@ -1209,6 +1220,7 @@ function updateTournament(id, fields) {
   db.prepare(sql).run(...updates.map(k => fields[k]), id);
 }
 function deleteTournament(id) {
+  try { db.prepare('DELETE FROM tournament_archives WHERE tournament_id = ?').run(id); } catch (_) {}
   // Bu turnuvanın maçlarına bağlı board'ları temizle (current_match_id NULL, idle)
   // ÖNEMLİ: matches CASCADE ile silinmeden ÖNCE board ID'lerini topla
   const matchIds = db.prepare('SELECT id FROM matches WHERE tournament_id = ?').all(id).map(r => r.id);
@@ -2834,7 +2846,45 @@ function avg3ByEntry(tournamentId) {
   return out;
 }
 
+
+// ---- Turnuva arşivi (Ara 2026) ----
+// Verilen turnuvalar için ucuz parmak izi + son maç bitiş zamanı.
+function tournamentFingerprints(ids) {
+  const out = new Map();
+  if (!ids || !ids.length) return out;
+  const ph = ids.map(() => '?').join(',');
+  const rows = db.prepare(`
+    SELECT t.id,
+      (SELECT MAX(m.finished_at) FROM matches m WHERE m.tournament_id = t.id) AS last_finished,
+      (SELECT COUNT(*) || ':' || IFNULL(MAX(m.finished_at),'') || ':' || IFNULL(SUM(m.winner_entry_id),0) || ':' || IFNULL(SUM(m.p1_legs),0) || ':' || IFNULL(SUM(m.p2_legs),0)
+         FROM matches m WHERE m.tournament_id = t.id)
+      || '#' ||
+      (SELECT IFNULL(group_concat(IFNULL(p.nickname,'') || '/' || p.name, '|'), '')
+         FROM entries e JOIN players p ON p.id = e.player1_id OR p.id = e.player2_id
+        WHERE e.tournament_id = t.id) AS fp
+    FROM tournaments t WHERE t.id IN (${ph})`).all(...ids);
+  for (const r of rows) out.set(r.id, { fp: r.fp, lastFinished: r.last_finished });
+  return out;
+}
+function archiveMeta(tid) {
+  return db.prepare('SELECT fingerprint, summary_json FROM tournament_archives WHERE tournament_id = ?').get(tid);
+}
+function archivePayload(tid) {
+  return db.prepare('SELECT fingerprint, payload_json FROM tournament_archives WHERE tournament_id = ?').get(tid);
+}
+function saveArchive(tid, fingerprint, summaryJson, payloadJson) {
+  db.prepare(`INSERT INTO tournament_archives (tournament_id, fingerprint, summary_json, payload_json, created_at)
+              VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
+              ON CONFLICT(tournament_id) DO UPDATE SET fingerprint=excluded.fingerprint,
+                summary_json=excluded.summary_json, payload_json=excluded.payload_json, created_at=CURRENT_TIMESTAMP`)
+    .run(tid, fingerprint, summaryJson, payloadJson);
+}
+function deleteArchive(tid) {
+  db.prepare('DELETE FROM tournament_archives WHERE tournament_id = ?').run(tid);
+}
+
 module.exports = {
+  tournamentFingerprints, archiveMeta, archivePayload, saveArchive, deleteArchive,
   db, init,
   setTournamentConfigKey, tournamentDispatchHold, reopenFinishedMatch, setPendingRoundLegs, renamePlayer,
   createUser, userByEmail, userById, allUsers,
