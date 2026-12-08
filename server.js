@@ -295,18 +295,26 @@ app.delete('/api/admin/tournaments/:id', auth.requireAdmin, (req, res) => {
 //     match:update ile anlık güncelleniyor; bu debounce yalnızca izleyici/TV/
 //     organizatör dashboard'unu etkiler (~300ms fark, hissedilmez).
 function flushBroadcast() {
-  const snapByKey = new Map(); // (mod + uid) -> snapshot (tek sefer kur)
-  for (const [, socket] of io.sockets.sockets) {
+  // BELLEK (Ara 2026): Eskiden her socket'e ayrı socket.emit yapılıyordu →
+  // socket.io büyük snapshot'ı HER socket için ayrı ayrı JSON'a çevirip ayrı
+  // kopya tutuyordu (40 cihaz = 40 kopya). Artık aynı anahtarlı socket'ler
+  // gruplanıp tek io.to([...]).emit ile gönderiliyor → paket bir kez kodlanır.
+  // Ayrıca yazma tamponu şişmiş (yavaş/kopuk) socket'lere bu tur gönderilmez;
+  // bir sonraki yayın zaten tam state taşır, birikme olmaz.
+  const groups = new Map(); // key -> { boardMode, uid, ids: [] }
+  for (const [id, socket] of io.sockets.sockets) {
     const uid = socket.data && socket.data.userId ? socket.data.userId : null;
-    // Belirli bir board'a abone tablet → hafif snapshot (büyük paket gönderilmez).
     const boardMode = !!(socket.data && socket.data.boardId);
+    const wb = socket.conn && socket.conn.writeBuffer;
+    if (wb && wb.length > 20) continue; // geride kalmış istemci — atla
     const key = (boardMode ? 'b:' : 'f:') + (uid == null ? '__public__' : uid);
-    let snap = snapByKey.get(key);
-    if (!snap) {
-      snap = boardMode ? getBoardSnapshot(uid) : getSnapshot(uid);
-      snapByKey.set(key, snap);
-    }
-    socket.emit('state', snap);
+    let g = groups.get(key);
+    if (!g) { g = { boardMode, uid, ids: [] }; groups.set(key, g); }
+    g.ids.push(id);
+  }
+  for (const [, g] of groups) {
+    const snap = g.boardMode ? getBoardSnapshot(g.uid) : getSnapshot(g.uid);
+    io.to(g.ids).emit('state', snap);
   }
 }
 
@@ -340,6 +348,11 @@ function cachedReport(tournamentId) {
   _reportCache.set(tournamentId, { at: now, report });
   return report;
 }
+// Süresi geçmiş rapor önbelleklerini temizle (eskiden hiç silinmiyordu).
+setInterval(() => {
+  const now = Date.now();
+  for (const [k, c] of _reportCache) if (now - c.at > REPORT_TTL_MS * 4) _reportCache.delete(k);
+}, 60 * 1000).unref();
 
 function getSnapshot(userId = null) {
   return {

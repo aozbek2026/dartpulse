@@ -1684,3 +1684,10 @@ Kullanıcıyla kararlaştırılan plan (henüz UYGULANMADI, "ileride yapalım" d
 Canlı turnuva olmayan bir zamanda yayına alınmalı; sonra tabletten bir atış ile test.
 - **Taslak sezon oturumuna katılımcı ekleme (Ekim 2026):** `GET/POST /api/competitions/:id/sessions/:sid/participants` (requireOrganizer, oturum turnuvası `draft` olmalı). POST `{player_id}` (havuzdan) veya `{name}` (dışarıdan; aynı isim varsa yeniden kullanılır) → gerekirse `addCompetitionPlayer(..., session_number)` + `addEntry`. Çıkarma mevcut `DELETE /api/tournaments/:id/entries/:entryId`. `session.html` taslak görünümünde "👥 Katılımcılar" paneli (`renderDraftParticipants`, `sessAddPart`, `sessRemovePart`). Eşli oturum desteklenmiyor.
 - **Taslak oturum düzenleyici (Ekim 2026):** `session.html` taslak görünümü artık tam düzenleyici: katılımcı ekle/çıkar, seri başı, ▲▼ sıralama, 🎲 kura (seri başlılar önde, kalanlar Fisher-Yates), format, leg/set, tur bazında leg (`_draftRounds` = competition.js `_roundsForStageNs` kopyası). Yerel taslak `STATE.draft`; "💾 Kaydet" → `PUT /api/competitions/:id/sessions/:sid/draft` (sıra+seed → `updateEntrySlots`, `updateTournament`, stage format + `round_overrides`). "Braketi Kur" kaydedilmemiş değişikliği önce kaydeder. Sıra kuralı = `orderEntriesBySeed` (seed'liler önce).
+
+## Bellek limiti aşımı düzeltmesi (Aralık 2026)
+Render 9 Ara 00:47'de "memory limit" ile yeniden başlattı (512 MB). Grafik: boşta ~%40, turnuva boyunca sürekli tırmanış → %100. Düzeltme (`server.js` + `package.json`, korumalı modüle dokunulmadı):
+- `flushBroadcast`: aynı anahtarlı socket'ler gruplanıp tek `io.to([ids]).emit` → snapshot bir kez kodlanır (eskiden socket başına ayrı kopya). Yazma tamponu >20 paket olan (yavaş/kopuk) socket'e o tur gönderilmez.
+- `_reportCache` dakikada bir süresi geçenlerden temizlenir.
+- Start: `node --max-old-space-size=384 server.js`.
+Sorun sürerse sıradaki aday: `getSnapshot` kullanıcının TÜM (bitmiş dahil) turnuvalarını maç+rapor ile gönderiyor; zamanla büyüyor.
