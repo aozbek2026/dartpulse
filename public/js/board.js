@@ -880,7 +880,7 @@ function crVisitPreview(state, slot, darts, mode, penaltyMode) {
     if (!d || d.target == null || d.mult <= 0) return { label, sub: '', miss: true };
     const t = String(d.target);
     const N = parseInt(t);
-    if (mode === 'fb' && penaltyMode && d.pen) {
+    if (mode === 'fb' && d.pen) {
       const v = isNaN(N) ? 0 : d.mult * N;
       totalPts += v;
       return { label, sub: v ? `+${v}` : '', pts: v };
@@ -910,7 +910,7 @@ function crVisitPreview(state, slot, darts, mode, penaltyMode) {
     else sub = '—';
     return { label, sub, pts };
   });
-  return { cells, totalPts, totalMarks, penalty: !!(mode === 'fb' && penaltyMode) };
+  return { cells, totalPts, totalMarks, penalty: !!(mode === 'fb' && darts.some(d => d && d.pen)) };
 }
 function crVisitStripHtml(preview, who, showPts, title) {
   const boxes = [0, 1, 2].map(i => {
@@ -1317,15 +1317,28 @@ function renderFBCezaliMatch(m) {
   `;
 }
 
+// D/T ceza modundan çıkış: bu modun ceza oklarını normal oka çevir (oklar silinmez).
+function fbExitPenaltyMode() {
+  const multFor = fbMetaMode === 'D' ? 2 : 3;
+  for (const d of fbDarts) {
+    if (d.pen && d.mult === multFor) {
+      delete d.pen;
+      const N = parseInt(d.target);
+      if (!isNaN(N)) fbMetaScore -= d.mult * N;
+    }
+  }
+  if (fbMetaScore < 0) fbMetaScore = 0;
+  fbMetaMode = null;
+}
+
 // Big D / T / H meta butona basıldığında akıllı handler
 function fbMetaTap(metaTarget) {
   if (isReadonly || !currentMatch) return;
 
   // Mod aktifken aynı meta'ya tekrar basmak iptal
   if (fbMetaMode === metaTarget) {
-    fbMetaMode = null;
-    fbMetaScore = 0;
-    fbDarts = [];
+    if (metaTarget === 'H') { fbMetaMode = null; fbMetaScore = 0; fbDarts = []; }
+    else fbExitPenaltyMode(); // D/T: girilen oklar kalır
     renderMatch();
     return;
   }
@@ -1342,10 +1355,9 @@ function fbMetaTap(metaTarget) {
   const oppMeta = state.marks?.[metaTarget]?.[oppKey] || 0;
 
   if (myMeta >= 3 && oppMeta < 3) {
-    // Ceza yazma modu — explicit
+    // Ceza yazma modu — D/T el ortasında açılabilir, önceki oklar kalır; H tüm eli kapsar
+    if (metaTarget === 'H' || fbMetaMode === 'H') { fbMetaScore = 0; fbDarts = []; }
     fbMetaMode = metaTarget;
-    fbMetaScore = 0;
-    fbDarts = [];
     renderMatch();
   } else {
     // Normal +1 mark akışı — H için visit başına 1 kez (3 ok = 1 H mark)
@@ -1410,7 +1422,7 @@ function fbMiss() { fbDart(null, 0); }
 function fbUndoDart() {
   if (fbDarts.length > 0) {
     const last = fbDarts.pop();
-    if (fbMetaMode && last && last.pen) {
+    if (last && last.pen) {
       const N = parseInt(last.target);
       if (!isNaN(N)) {
         fbMetaScore -= last.mult * N;
@@ -1456,7 +1468,7 @@ async function submitFBCezaliDarts() {
       if (d.mult === 2 && dFallbackOK)      fallbackScore += 2 * N;
       else if (d.mult === 3 && tFallbackOK) fallbackScore += 3 * N;
     }
-    payload = { playerSlot: slot, allocation: { marks: marksObj, score: fallbackScore + (fbMetaMode ? fbMetaScore : 0) } };
+    payload = { playerSlot: slot, allocation: { marks: marksObj, score: fallbackScore + fbMetaScore } };
   }
 
   {
