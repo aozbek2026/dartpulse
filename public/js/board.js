@@ -880,7 +880,7 @@ function crVisitPreview(state, slot, darts, mode, penaltyMode) {
     if (!d || d.target == null || d.mult <= 0) return { label, sub: '', miss: true };
     const t = String(d.target);
     const N = parseInt(t);
-    if (mode === 'fb' && penaltyMode) {
+    if (mode === 'fb' && penaltyMode && d.pen) {
       const v = isNaN(N) ? 0 : d.mult * N;
       totalPts += v;
       return { label, sub: v ? `+${v}` : '', pts: v };
@@ -1369,7 +1369,9 @@ function fbDart(target, mult) {
     } else {
       const N = parseInt(target);
       if (isNaN(N)) {
-        toast(`${fbMetaMode} ceza modu için sayıya bas`);
+        if (fbMetaMode === 'H') { toast(`${fbMetaMode} ceza modu için sayıya bas`); return; }
+        fbDarts.push({ target: String(target), mult }); // D/T cezasında meta işareti normal ok
+        renderMatch();
         return;
       }
       let valid = false;
@@ -1386,13 +1388,13 @@ function fbDart(target, mult) {
         else if (firstValid.target === String(target)) { valid = true; value = mult * N; }
       }
       if (!valid) {
-        if      (fbMetaMode === 'D') toast('D ceza modu: D butonu ya da D-BULL atışı gerekli');
-        else if (fbMetaMode === 'T') toast('T ceza modu: T butonu atışı gerekli');
-        else if (fbMetaMode === 'H') toast('H ceza modu: 3 ok aynı segmentte olmalı');
-        return;
+        if (fbMetaMode === 'H') { toast('H ceza modu: 3 ok aynı segmentte olmalı'); return; }
+        // D/T cezasında moda uymayan ok → normal ok (işaret / normal puan)
+        fbDarts.push({ target: String(target), mult });
+      } else {
+        fbDarts.push({ target: String(target), mult, pen: true });
+        fbMetaScore += value;
       }
-      fbDarts.push({ target: String(target), mult });
-      fbMetaScore += value;
     }
     renderMatch();
     return;
@@ -1408,7 +1410,7 @@ function fbMiss() { fbDart(null, 0); }
 function fbUndoDart() {
   if (fbDarts.length > 0) {
     const last = fbDarts.pop();
-    if (fbMetaMode && last && last.target != null && last.mult > 0) {
+    if (fbMetaMode && last && last.pen) {
       const N = parseInt(last.target);
       if (!isNaN(N)) {
         fbMetaScore -= last.mult * N;
@@ -1427,11 +1429,8 @@ async function submitFBCezaliDarts() {
 
   let payload;
 
-  if (fbMetaMode) {
-    // Ceza yazma modu — sadece skor, mark yok
-    payload = { playerSlot: slot, allocation: { marks: {}, score: fbMetaScore } };
-  } else {
-    // Normal mark modu (+ D/T fallback puan otomasyonu)
+  {
+    // Ceza okları (pen) sadece ceza puanı; diğer oklar normal işaret + D/T fallback (+ D/T fallback puan otomasyonu)
     const pKey   = `p${slot}`;
     const oppKey = slot === 1 ? 'p2' : 'p1';
     let preState;
@@ -1447,6 +1446,7 @@ async function submitFBCezaliDarts() {
     const marksObj = {};
     let fallbackScore = 0;
     for (const d of fbDarts) {
+      if (d.pen) continue;
       if (d.target == null || d.mult <= 0) continue;
       marksObj[d.target] = (marksObj[d.target] || 0) + d.mult;
       const N = parseInt(d.target);
@@ -1456,7 +1456,7 @@ async function submitFBCezaliDarts() {
       if (d.mult === 2 && dFallbackOK)      fallbackScore += 2 * N;
       else if (d.mult === 3 && tFallbackOK) fallbackScore += 3 * N;
     }
-    payload = { playerSlot: slot, allocation: { marks: marksObj, score: fallbackScore } };
+    payload = { playerSlot: slot, allocation: { marks: marksObj, score: fallbackScore + (fbMetaMode ? fbMetaScore : 0) } };
   }
 
   {

@@ -369,7 +369,7 @@ function crVisitPreview(state, slot, darts, mode, penaltyMode) {
     if (!d || d.target == null || d.mult <= 0) return { label, sub: '', miss: true };
     const t = String(d.target);
     const N = parseInt(t);
-    if (mode === 'fb' && penaltyMode) {
+    if (mode === 'fb' && penaltyMode && d.pen) {
       const v = isNaN(N) ? 0 : d.mult * N;
       totalPts += v;
       return { label, sub: v ? `+${v}` : '', pts: v };
@@ -953,7 +953,10 @@ function fbDart(target, mult) {
       fbDarts.push({ target: null, mult: 0 });
     } else {
       const N = parseInt(target);
-      if (isNaN(N)) { toast(`${fbMetaMode} ceza modu için sayıya bas`); return; }
+      if (isNaN(N)) {
+        if (fbMetaMode === 'H') { toast(`${fbMetaMode} ceza modu için sayıya bas`); return; }
+        fbDarts.push({ target: String(target), mult }); refresh(); return;
+      }
       let valid = false, value = 0;
       if (fbMetaMode === 'D') { if (mult === 2) { valid = true; value = 2 * N; } }
       else if (fbMetaMode === 'T') { if (mult === 3) { valid = true; value = 3 * N; } }
@@ -963,13 +966,12 @@ function fbDart(target, mult) {
         else if (fv.target === String(target)) { valid = true; value = mult * N; }
       }
       if (!valid) {
-        if (fbMetaMode === 'D') toast('D ceza: D atışı gerekli');
-        else if (fbMetaMode === 'T') toast('T ceza: T atışı gerekli');
-        else if (fbMetaMode === 'H') toast('H ceza: aynı segment olmalı');
-        return;
+        if (fbMetaMode === 'H') { toast('H ceza: aynı segment olmalı'); return; }
+        fbDarts.push({ target: String(target), mult }); // moda uymayan ok → normal ok
+      } else {
+        fbDarts.push({ target: String(target), mult, pen: true });
+        fbMetaScore += value;
       }
-      fbDarts.push({ target: String(target), mult });
-      fbMetaScore += value;
     }
     refresh();
     return;
@@ -981,7 +983,7 @@ function fbDart(target, mult) {
 function fbUndoDart() {
   if (fbDarts.length > 0) {
     const last = fbDarts.pop();
-    if (fbMetaMode && last && last.target != null && last.mult > 0) {
+    if (fbMetaMode && last && last.pen) {
       const N = parseInt(last.target);
       if (!isNaN(N)) { fbMetaScore -= last.mult * N; if (fbMetaScore < 0) fbMetaScore = 0; }
     }
@@ -1000,9 +1002,8 @@ async function submitFBCezaliDarts() {
 
   let marksObj = {};
   let extraScore = 0;
-  if (fbMetaMode) {
-    extraScore = fbMetaScore;
-  } else {
+  {
+    if (fbMetaMode) extraScore = fbMetaScore; // ceza okları; diğer oklar aşağıda normal
     const myDClosed = (st.marks?.['D']?.[pKey] || 0) >= 3;
     const oppDOpen  = (st.marks?.['D']?.[oppKey] || 0) <  3;
     const myTClosed = (st.marks?.['T']?.[pKey] || 0) >= 3;
@@ -1010,6 +1011,7 @@ async function submitFBCezaliDarts() {
     const dFallback = myDClosed && oppDOpen;
     const tFallback = myTClosed && oppTOpen;
     for (const d of fbDarts) {
+      if (d.pen) continue;
       if (d.target == null || d.mult <= 0) continue;
       marksObj[d.target] = (marksObj[d.target] || 0) + d.mult;
       const N = parseInt(d.target);
